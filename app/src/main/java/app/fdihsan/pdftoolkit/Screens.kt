@@ -78,10 +78,20 @@ fun PdfToImagesScreen(onBack: () -> Unit) {
         err?.let { ErrorText(it) }
         pdf?.let { p ->
             PdfCard(p)
+            val selected: Set<Int>? = if (allPages) null else try {
+                PdfEngine.parseGroups(range, p.pages).flatten().toSet()
+            } catch (e: UserMessage) {
+                emptySet()
+            }
+            PdfStrip(p, selected)
             if (p.locked) {
                 ErrorText(LOCKED_MSG)
             } else {
                 SectionTitle("Halaman")
+                Text(
+                    "${if (selected == null) p.pages else selected.size} dari ${p.pages} halaman akan dikonversi",
+                    style = MaterialTheme.typography.bodySmall
+                )
                 OptionChips(listOf("Semua" to true, "Pilih halaman" to false), allPages) { allPages = it }
                 if (!allPages) {
                     OutlinedTextField(
@@ -133,6 +143,7 @@ fun ImagesToPdfScreen(onBack: () -> Unit) {
     var size by remember { mutableStateOf(PageSize.A4) }
     var quality by remember { mutableStateOf(Quality.HIGH) }
     var name by remember { mutableStateOf("Gambar_${Storage.stamp()}") }
+    var previewImg by remember { mutableStateOf<Img?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
             scope.launch {
@@ -145,12 +156,13 @@ fun ImagesToPdfScreen(onBack: () -> Unit) {
 
     ToolScaffold("Gambar → PDF", onBack) {
         PrimaryButton(if (images.isEmpty()) "Pilih gambar" else "Tambah gambar") { picker.launch(arrayOf("image/*")) }
+        previewImg?.let { img -> ImagePreview(img.uri, img.name) { previewImg = null } }
         if (images.isNotEmpty()) {
             SectionTitle("${images.size} gambar (urutan daftar = urutan halaman)")
             images.forEachIndexed { i, img ->
                 ItemRow(
                     title = "${i + 1}. ${img.name}",
-                    thumb = { UriThumb(img.uri) },
+                    thumb = { UriThumb(img.uri, 64.dp) { previewImg = img } },
                     canUp = i > 0,
                     canDown = i < images.lastIndex,
                     onUp = { images = images.move(i, -1) },
@@ -209,6 +221,7 @@ fun MergeScreen(onBack: () -> Unit) {
             files.forEachIndexed { i, f ->
                 ItemRow(
                     title = "${i + 1}. ${f.name}",
+                    thumb = { PdfFirstThumb(f) },
                     subtitle = if (f.locked) "🔒 Terkunci" else "${f.pages} halaman • ${fmtSize(f.size)}",
                     canUp = i > 0,
                     canDown = i < files.lastIndex,
@@ -262,6 +275,7 @@ fun SplitScreen(onBack: () -> Unit) {
         err?.let { ErrorText(it) }
         pdf?.let { p ->
             PdfCard(p)
+            PdfStrip(p)
             if (p.locked) {
                 ErrorText(LOCKED_MSG)
             } else {
@@ -341,6 +355,7 @@ fun CompressScreen(onBack: () -> Unit) {
         err?.let { ErrorText(it) }
         pdf?.let { p ->
             PdfCard(p)
+            PdfStrip(p)
             if (p.locked) {
                 ErrorText(LOCKED_MSG)
             } else {
@@ -385,6 +400,7 @@ fun LockScreen(onBack: () -> Unit) {
         err?.let { ErrorText(it) }
         pdf?.let { p ->
             PdfCard(p)
+            PdfStrip(p)
             if (p.locked) {
                 ErrorText("PDF ini sudah terkunci.")
             } else {
@@ -447,6 +463,7 @@ fun UnlockScreen(onBack: () -> Unit) {
         err?.let { ErrorText(it) }
         pdf?.let { p ->
             PdfCard(p)
+            PdfStrip(p)
             OutlinedTextField(
                 value = pass,
                 onValueChange = { pass = it },
@@ -503,6 +520,8 @@ fun PagesScreen(onBack: () -> Unit) {
             } else {
                 val loader = remember(p.file) { ThumbLoader(p.file) }
                 DisposableEffect(loader) { onDispose { loader.close() } }
+                var previewIdx by remember(p.file) { mutableStateOf<Int?>(null) }
+                previewIdx?.let { pi -> PdfPagePreview(loader, pi, p.pages) { previewIdx = null } }
                 val active = items.count { !it.deleted }
                 Text(
                     "${p.name} • $active dari ${items.size} halaman dipakai",
@@ -517,7 +536,7 @@ fun PagesScreen(onBack: () -> Unit) {
                     itemsIndexed(items, key = { _, it -> it.index }) { pos, item ->
                         Card(Modifier.fillMaxWidth()) {
                             Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                PageThumb(loader, item.index, item.rot, item.deleted)
+                                PageThumb(loader, item.index, item.rot, item.deleted) { previewIdx = item.index }
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("Halaman ${item.index + 1}", fontWeight = FontWeight.Bold)
                                     Text(

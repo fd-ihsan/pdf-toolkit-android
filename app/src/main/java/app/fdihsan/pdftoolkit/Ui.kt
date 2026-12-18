@@ -6,6 +6,21 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.graphics.ImageDecoder
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
@@ -357,61 +372,44 @@ fun rememberMultiPdfPicker(
     return { launcher.launch(arrayOf("application/pdf")) }
 }
 
-// ---------- Thumbnail ----------
+// ---------- Thumbnail & pratinjau ----------
 
-@Composable
-fun UriThumb(uri: Uri) {
-    val ctx = LocalContext.current.applicationContext
-    val bmp by produceState<Bitmap?>(null, uri) {
-        value = withContext(Dispatchers.IO) {
-            try {
-                ctx.contentResolver.loadThumbnail(uri, Size(160, 160), null)
-            } catch (e: Throwable) {
-                null
-            }
-        }
-    }
-    Box(
-        Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
-        contentAlignment = Alignment.Center
-    ) {
-        val b = bmp
-        if (b != null) {
-            Image(
-                bitmap = b.asImageBitmap(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Text("🖼️")
-        }
-    }
-}
-
-/** Merender thumbnail halaman PDF satu per satu (PdfRenderer hanya boleh buka 1 halaman sekaligus). */
+/** Merender halaman PDF satu per satu (PdfRenderer hanya boleh membuka 1 halaman sekaligus). */
 class ThumbLoader(file: File) {
     private val fd: ParcelFileDescriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     private val renderer = PdfRenderer(fd)
-    private val cache = LruCache<Int, Bitmap>(30)
+    private val cache = LruCache<Int, Bitmap>(40)
     private val lock = Any()
     private var closed = false
 
     suspend fun get(index: Int): Bitmap? = withContext(Dispatchers.IO) {
         synchronized(lock) {
-            if (closed) null else (cache.get(index) ?: renderOne(index))
+            if (closed) {
+                null
+            } else {
+                val hit = cache.get(index)
+                if (hit != null) {
+                    hit
+                } else {
+                    val b = render(index, 360)
+                    if (b != null) cache.put(index, b)
+                    b
+                }
+            }
         }
     }
 
-    private fun renderOne(index: Int): Bitmap? {
+    suspend fun getLarge(index: Int): Bitmap? = withContext(Dispatchers.IO) {
+        synchronized(lock) { if (closed) null else render(index, 1200) }
+    }
+
+    private fun render(index: Int, w: Int): Bitmap? {
         return try {
             renderer.openPage(index).use { p ->
-                val w = 360
                 val h = max(1, (w.toFloat() * p.height / p.width).roundToInt())
                 val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                 b.eraseColor(android.graphics.Color.WHITE)
                 p.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                cache.put(index, b)
                 b
             }
         } catch (e: Throwable) {
@@ -433,10 +431,18 @@ class ThumbLoader(file: File) {
 }
 
 @Composable
-fun PageThumb(loader: ThumbLoader, index: Int, rot: Int, dim: Boolean) {
+fun PageThumb(
+    loader: ThumbLoader,
+    index: Int,
+    rot: Int,
+    dim: Boolean,
+    size: Dp = 96.dp,
+    onClick: (() -> Unit)? = null
+) {
     val bmp by produceState<Bitmap?>(null, loader, index) { value = loader.get(index) }
+    val click = if (onClick != null) Modifier.clickable { onClick() } else Modifier
     Box(
-        Modifier.size(96.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
+        Modifier.size(size).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant).then(click),
         contentAlignment = Alignment.Center
     ) {
         val b = bmp
@@ -445,10 +451,191 @@ fun PageThumb(loader: ThumbLoader, index: Int, rot: Int, dim: Boolean) {
                 bitmap = b.asImageBitmap(),
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize().rotate(rot.toFloat()).alpha(if (dim) 0.35f else 1f)
+                modifier = Modifier.fillMaxSize().rotate(rot.toFloat()).alpha(if (dim) 0.3f else 1f)
             )
         } else {
             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        }
+    }
+}
+
+@Composable
+fun UriThumb(uri: Uri, size: Dp = 56.dp, onClick: (() -> Unit)? = null) {
+    val ctx = LocalContext.current.applicationContext
+    val bmp by produceState<Bitmap?>(null, uri) {
+        value = withContext(Dispatchers.IO) {
+            try {
+                ctx.contentResolver.loadThumbnail(uri, Size(300, 300), null)
+            } catch (e: Throwable) {
+                null
+            }
+        }
+    }
+    val click = if (onClick != null) Modifier.clickable { onClick() } else Modifier
+    Box(
+        Modifier.size(size).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant).then(click),
+        contentAlignment = Alignment.Center
+    ) {
+        val b = bmp
+        if (b != null) {
+            Image(
+                bitmap = b.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text("🖼️")
+        }
+    }
+}
+
+/** Thumbnail halaman pertama sebuah PDF (dipakai di daftar Gabung PDF). Ketuk untuk pratinjau. */
+@Composable
+fun PdfFirstThumb(p: PdfFile) {
+    if (p.locked || p.pages <= 0) {
+        Box(
+            Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) { Text("🔒") }
+    } else {
+        val loader = remember(p.file) { ThumbLoader(p.file) }
+        DisposableEffect(loader) { onDispose { loader.close() } }
+        var show by remember(p.file) { mutableStateOf(false) }
+        PageThumb(loader, 0, 0, false, size = 64.dp) { show = true }
+        if (show) PdfPagePreview(loader, 0, p.pages) { show = false }
+    }
+}
+
+/** Deretan thumbnail semua halaman PDF. Ketuk halaman untuk memperbesar. */
+@Composable
+fun PdfStrip(p: PdfFile, selected: Set<Int>? = null) {
+    if (!p.locked && p.pages > 0) {
+        val loader = remember(p.file) { ThumbLoader(p.file) }
+        DisposableEffect(loader) { onDispose { loader.close() } }
+        var preview by remember(p.file) { mutableStateOf<Int?>(null) }
+        Text("Pratinjau (ketuk untuk memperbesar)", style = MaterialTheme.typography.bodySmall)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(p.pages) { i ->
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    PageThumb(loader, i, 0, selected != null && i !in selected, size = 96.dp) { preview = i }
+                    Text("${i + 1}", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        val pv = preview
+        if (pv != null) PdfPagePreview(loader, pv, p.pages) { preview = null }
+    }
+}
+
+@Composable
+fun PdfPagePreview(loader: ThumbLoader, start: Int, total: Int, onClose: () -> Unit) {
+    var idx by remember { mutableIntStateOf(start) }
+    val res by produceState<Pair<Boolean, Bitmap?>>(false to null, idx) {
+        value = false to null
+        value = true to loader.getLarge(idx)
+    }
+    ZoomDialog(
+        bmp = res.second,
+        loading = !res.first,
+        title = "Halaman ${idx + 1} dari $total",
+        onClose = onClose,
+        onPrev = if (idx > 0) ({ idx -= 1 }) else null,
+        onNext = if (idx < total - 1) ({ idx += 1 }) else null
+    )
+}
+
+@Composable
+fun ImagePreview(uri: Uri, name: String, onClose: () -> Unit) {
+    val ctx = LocalContext.current.applicationContext
+    val res by produceState<Pair<Boolean, Bitmap?>>(false to null, uri) {
+        val b = withContext(Dispatchers.IO) {
+            try {
+                ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, uri)) { dec, info, _ ->
+                    val side = max(info.size.width, info.size.height)
+                    dec.setTargetSampleSize(max(1, side / 1600))
+                    dec.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            } catch (e: Throwable) {
+                try {
+                    ctx.contentResolver.loadThumbnail(uri, Size(1600, 1600), null)
+                } catch (e2: Throwable) {
+                    null
+                }
+            }
+        }
+        value = true to b
+    }
+    ZoomDialog(bmp = res.second, loading = !res.first, title = name, onClose = onClose)
+}
+
+/** Dialog layar penuh: cubit untuk zoom, geser saat diperbesar. */
+@Composable
+fun ZoomDialog(
+    bmp: Bitmap?,
+    loading: Boolean,
+    title: String,
+    onClose: () -> Unit,
+    onPrev: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null
+) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            var scale by remember { mutableFloatStateOf(1f) }
+            var offset by remember { mutableStateOf(Offset.Zero) }
+            LaunchedEffect(bmp) {
+                scale = 1f
+                offset = Offset.Zero
+            }
+            val b = bmp
+            if (b != null) {
+                Image(
+                    bitmap = b.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                scale = (scale * zoom).coerceIn(1f, 5f)
+                                offset = if (scale <= 1f) Offset.Zero else offset + pan
+                            }
+                        }
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        }
+                )
+            } else if (loading) {
+                CircularProgressIndicator(Modifier.align(Alignment.Center))
+            } else {
+                Text("Gagal memuat pratinjau", Modifier.align(Alignment.Center), color = Color.White)
+            }
+            Row(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    title,
+                    Modifier.weight(1f).padding(end = 8.dp),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Button(onClick = onClose) { Text("Tutup") }
+            }
+            if (onPrev != null || onNext != null) {
+                Row(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    Button(onClick = { onPrev?.invoke() }, enabled = onPrev != null) { Text("◀ Sebelumnya") }
+                    Button(onClick = { onNext?.invoke() }, enabled = onNext != null) { Text("Berikutnya ▶") }
+                }
+            }
         }
     }
 }
